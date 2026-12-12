@@ -1,0 +1,13 @@
+# Copy this file to local.properties (same folder) and fill in your values.
+# local.properties is git-ignored, so your keys never go to GitHub.
+
+# Android Studio adds this line itself:
+# sdk.dir=C\:\\Users\\YOU\\AppData\\Local\\Android\\Sdk
+
+# Supabase dashboard > Project Settings > API
+SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
+SUPABASE_ANON_KEY=your-anon-or-publishable-key
+
+# Google Cloud console > APIs & Services > Credentials (enable "Maps SDK for Android")
+# Leave empty to run without the map (a placeholder box is shown instead).
+MAPS_API_KEY=

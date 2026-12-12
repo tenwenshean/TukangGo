@@ -1,0 +1,30 @@
+# Secrets (never commit)
+android/local.properties
+admin/.env.local
+.env
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/**/build/
+android/.idea/
+android/captures/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Admin (Next.js)
+admin/node_modules/
+admin/.next/
+admin/next-env.d.ts
+admin/tsconfig.tsbuildinfo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local Android toolchain (JDK, SDK, emulator, Gradle cache)
+.devtools/
