@@ -9,6 +9,7 @@ data class Profile(
     val role: String,
     @SerialName("full_name") val fullName: String = "",
     val phone: String? = null,
+    @SerialName("phone_verified") val phoneVerified: Boolean = false,
     val suspended: Boolean = false,
 )
 
@@ -30,6 +31,25 @@ data class JobType(
     @SerialName("requires_licence") val requiresLicence: String? = null,
 )
 
+/** Row of `worker_stats` in the marketplace (customer project). */
+@Serializable
+data class WorkerStats(
+    @SerialName("worker_id") val workerId: String,
+    val rating: Double = 0.0,
+    @SerialName("rating_count") val ratingCount: Int = 0,
+    @SerialName("jobs_done") val jobsDone: Int = 0,
+)
+
+/** Row of `workers` in the worker project (the signed-in worker's own skills). */
+@Serializable
+data class WorkerRow(
+    val id: String,
+    val categories: List<String> = emptyList(),
+    val licences: List<String> = emptyList(),
+    val online: Boolean = false,
+)
+
+/** What the apps show about a worker: skills (own only) + marketplace reputation. */
 @Serializable
 data class WorkerInfo(
     val id: String,
@@ -45,7 +65,12 @@ data class WorkerInfo(
 data class Job(
     val id: String,
     @SerialName("customer_id") val customerId: String,
+    // Copied onto the job so each side can see the other without reading the other project:
+    @SerialName("customer_name") val customerName: String = "",
+    @SerialName("customer_phone") val customerPhone: String? = null,
     @SerialName("worker_id") val workerId: String? = null,
+    @SerialName("worker_name") val workerName: String? = null,   // set when a worker accepts
+    @SerialName("worker_phone") val workerPhone: String? = null,
     @SerialName("job_type_id") val jobTypeId: Int,
     @SerialName("job_name") val jobName: String,
     @SerialName("category_id") val categoryId: String,
@@ -89,7 +114,12 @@ data class Offer(
     @SerialName("min_price") val minPrice: Double,
     @SerialName("max_price") val maxPrice: Double,
     val note: String? = null,
+    /** Seconds left to accept (10 s; cut to at most 5 s once 2+ workers have opened the job). */
     @SerialName("seconds_left") val secondsLeft: Int = 0,
+    /** How many workers have opened this job's offer. */
+    val viewers: Int = 0,
+    /** Whether I have opened (tapped into) this offer. */
+    val opened: Boolean = false,
 )
 
 @Serializable

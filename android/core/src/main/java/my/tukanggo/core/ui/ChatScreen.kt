@@ -52,9 +52,13 @@ fun ChatScreen(jobId: String, title: String, onBack: () -> Unit) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
+    // Chat is only open while the job is in progress (accepted → working). The server enforces it too.
+    var open by remember { mutableStateOf(true) }
+
     LaunchedEffect(jobId) {
-        liveUpdates(5_000, Watch("messages", "job_id", jobId)).collect {
+        liveUpdates(3_000, Watch("messages", "job_id", jobId), Watch("jobs", "id", jobId)).collect {
             runCatching { Api.messages(jobId) }.onSuccess { messages = it }
+            runCatching { Api.job(jobId) }.onSuccess { j -> if (j != null) open = j.isActive }
         }
     }
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.animateScrollToItem(messages.lastIndex) }
@@ -85,6 +89,13 @@ fun ChatScreen(jobId: String, title: String, onBack: () -> Unit) {
                 }
             }
             error?.let { Banner(it, BannerKind.Error, Modifier.padding(horizontal = 12.dp)) }
+            if (!open) {
+                Banner(
+                    "This job has ended, so the chat is closed.",
+                    modifier = Modifier.navigationBarsPadding().padding(12.dp),
+                )
+                return@Column
+            }
             Row(
                 Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,

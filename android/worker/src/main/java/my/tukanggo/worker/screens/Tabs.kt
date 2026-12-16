@@ -68,7 +68,7 @@ fun WalletScreen(bottomBar: @Composable () -> Unit) {
     var summary by remember { mutableStateOf(WalletSummary()) }
     var entries by remember { mutableStateOf<List<WalletEntry>>(emptyList()) }
     LaunchedEffect(Unit) {
-        liveUpdates(15_000, Watch("jobs", "worker_id", Api.uid())).collect {
+        liveUpdates(15_000, Watch("jobs", "worker_id", Api.uid()), Watch("wallet_entries", "worker_id", Api.uid())).collect {
             runCatching {
                 summary = Api.walletSummary()
                 entries = Api.walletEntries()
@@ -85,10 +85,6 @@ fun WalletScreen(bottomBar: @Composable () -> Unit) {
                 Text(rm(summary.available), fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Column {
-                        Text("Pending (24 h)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(rm(summary.pending), fontWeight = FontWeight.Bold)
-                    }
-                    Column {
                         Text("On hold", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(rm(summary.held), fontWeight = FontWeight.Bold, color = if (summary.held > 0) Gold else MaterialTheme.colorScheme.onSurface)
                     }
@@ -99,13 +95,13 @@ fun WalletScreen(bottomBar: @Composable () -> Unit) {
                 }
                 SecondaryButton("Withdraw to bank (coming with Stripe)", onClick = {}, enabled = false)
             }
-            Banner("Each job pays the customer's price minus a 10% TukangGo fee. Money becomes available 24 hours after the photo proof, unless the customer reports a problem.")
             Text("History", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            if (entries.isEmpty()) EmptyState("No earnings yet", "Finish a job with photo proof and it shows here.")
-            entries.forEach { e ->
+            val lines = remember(entries) { historyLines(entries) }
+            if (lines.isEmpty()) EmptyState("No earnings yet", "Finish a job with photo proof and it shows here.")
+            lines.forEach { e ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(e.note ?: e.kind.replace('_', ' '), fontWeight = FontWeight.SemiBold)
+                        Text(e.title, fontWeight = FontWeight.SemiBold)
                         Text(shortDate(e.createdAt), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -128,6 +124,33 @@ fun WalletScreen(bottomBar: @Composable () -> Unit) {
     }
 }
 
+private data class HistoryLine(val title: String, val amount: Double, val status: String, val createdAt: String)
+
+/**
+ * One line per job with its net amount (all entries sharing the job id summed); entries
+ * without a job (e.g. payouts) stay as their own lines. Keeps the newest-first order.
+ */
+private fun historyLines(entries: List<WalletEntry>): List<HistoryLine> {
+    val out = mutableListOf<HistoryLine>()
+    val seenJobs = mutableSetOf<String>()
+    entries.forEach { e ->
+        val jobId = e.jobId
+        if (jobId == null) {
+            out += HistoryLine(e.note ?: e.kind.replace('_', ' '), e.amount, e.status, e.createdAt)
+        } else if (seenJobs.add(jobId)) {
+            val group = entries.filter { it.jobId == jobId }
+            val main = group.firstOrNull { it.kind != "platform_fee" && it.amount >= 0 } ?: group.first()
+            out += HistoryLine(
+                title = main.note ?: group.firstNotNullOfOrNull { it.note } ?: "Job",
+                amount = group.sumOf { it.amount },
+                status = main.status,
+                createdAt = main.createdAt,
+            )
+        }
+    }
+    return out
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(profile: Profile, bottomBar: @Composable () -> Unit, onReports: () -> Unit) {
@@ -137,15 +160,14 @@ fun ProfileScreen(profile: Profile, bottomBar: @Composable () -> Unit, onReports
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
     var fans by remember { mutableStateOf<List<FavouritedBy>>(emptyList()) }
     var name by remember { mutableStateOf(profile.fullName) }
-    var phone by remember { mutableStateOf(profile.phone.orEmpty()) }
     var saved by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        runCatching {
-            info = Api.workerInfo(profile.id)
-            categories = Api.categories()
-            fans = Api.whoFavouritedMe()
-        }
+        // Separate calls: these come from different Supabase projects, so one failing
+        // shouldn't hide the rest of the profile.
+        runCatching { info = Api.workerInfo(profile.id) }
+        runCatching { categories = Api.categories() }
+        runCatching { fans = Api.whoFavouritedMe() }
     }
 
     ScreenScaffold(title = "Profile", bottomBar = bottomBar) { pad ->
@@ -178,10 +200,14 @@ fun ProfileScreen(profile: Profile, bottomBar: @Composable () -> Unit, onReports
             SectionCard {
                 Text("Contact details", fontWeight = FontWeight.Bold)
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Full name") }, singleLine = true)
-                OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("Mobile number") }, singleLine = true)
+                Text("Mobile number", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(profile.phone.orEmpty(), fontWeight = FontWeight.SemiBold)
+                    Tag("Verified", OkSoft, Ok)
+                }
                 saved?.let { Banner(it, BannerKind.Success) }
                 PrimaryButton("Save", onClick = {
-                    scope.launch { saved = runCatching { Api.updateProfile(name, phone) }.fold({ "Saved" }, { it.friendly() }) }
+                    scope.launch { saved = runCatching { Api.updateProfile(name, profile.phone.orEmpty()) }.fold({ "Saved" }, { it.friendly() }) }
                 })
             }
             SecondaryButton("My reports", onClick = onReports)

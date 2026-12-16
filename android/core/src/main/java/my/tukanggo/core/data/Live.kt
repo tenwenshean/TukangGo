@@ -1,5 +1,6 @@
 package my.tukanggo.core.data
 
+import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.query.filter.FilterOperator
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.channel
@@ -22,11 +23,18 @@ import java.util.UUID
 /** Which table (and optionally which rows) to listen to. */
 data class Watch(val table: String, val column: String? = null, val value: String? = null)
 
+/** Tables kept in the app's own project; everything else is in the marketplace. */
+private val ACCOUNT_TABLES = setOf("notifications", "reports", "report_messages", "profiles", "workers", "wallet_entries")
+
+private fun clientFor(table: String): SupabaseClient =
+    if (table in ACCOUNT_TABLES) Backend.account else Backend.market
+
 private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /** Emits whenever a matching row changes in the database (Supabase Realtime). */
 fun tableChanges(watch: Watch): Flow<Unit> = callbackFlow {
-    val channel = Backend.client.channel("${watch.table}-${watch.value ?: "all"}-${UUID.randomUUID()}")
+    val client = clientFor(watch.table)
+    val channel = client.channel("${watch.table}-${watch.value ?: "all"}-${UUID.randomUUID()}")
     val changes = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
         table = watch.table
         if (watch.column != null && watch.value != null) {
@@ -37,7 +45,7 @@ fun tableChanges(watch: Watch): Flow<Unit> = callbackFlow {
     channel.subscribe()
     awaitClose {
         collector.cancel()
-        cleanupScope.launch { runCatching { Backend.client.realtime.removeChannel(channel) } }
+        cleanupScope.launch { runCatching { client.realtime.removeChannel(channel) } }
     }
 }
 

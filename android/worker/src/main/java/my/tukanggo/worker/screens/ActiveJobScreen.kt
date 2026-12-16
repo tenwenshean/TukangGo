@@ -2,6 +2,14 @@ package my.tukanggo.worker.screens
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.Context
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -48,7 +56,6 @@ import kotlinx.coroutines.launch
 import my.tukanggo.core.data.Api
 import my.tukanggo.core.data.Job
 import my.tukanggo.core.data.JobStatus
-import my.tukanggo.core.data.Profile
 import my.tukanggo.core.data.Tracking
 import my.tukanggo.core.data.Watch
 import my.tukanggo.core.data.friendly
@@ -78,7 +85,6 @@ fun ActiveJobScreen(jobId: String, onBack: () -> Unit, onChat: () -> Unit, onRep
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     var tracking by remember { mutableStateOf<Tracking?>(null) }
-    var customer by remember { mutableStateOf<Profile?>(null) }
     var me by remember { mutableStateOf<LatLng?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -90,7 +96,8 @@ fun ActiveJobScreen(jobId: String, onBack: () -> Unit, onChat: () -> Unit, onRep
                 val j = Api.job(jobId)
                 job = j
                 if (j != null && j.isActive) tracking = Api.tracking(jobId)
-                if (j != null && customer == null) customer = Api.profile(j.customerId)
+                // Job finished or cancelled elsewhere: forget any saved proof photo for it.
+                if (j != null && !j.isActive && pendingProofJob(ctx) == jobId) clearPendingProof(ctx)
             }.onFailure { error = it.friendly() }
         }
     }
@@ -125,7 +132,8 @@ fun ActiveJobScreen(jobId: String, onBack: () -> Unit, onChat: () -> Unit, onRep
                 Text(rm(j.offerPrice), fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
             }
 
-            if (j.isActive) {
+            // Map only while matched and heading to the customer.
+            if (j.status == JobStatus.ACCEPTED || j.status == JobStatus.EN_ROUTE) {
                 TukangMap(
                     pins = buildList {
                         add(MapPin("job", jobPos, "Job address", PinKind.Job))
@@ -143,17 +151,22 @@ fun ActiveJobScreen(jobId: String, onBack: () -> Unit, onChat: () -> Unit, onRep
 
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Avatar(customer?.fullName ?: "?")
+                    // The customer's name and phone are copied onto the job row (separate projects).
+                    val customerName = j.customerName.takeIf { it.isNotBlank() }
+                    Avatar(customerName ?: "?")
                     Column(Modifier.weight(1f)) {
-                        Text(customer?.fullName ?: "Customer", fontWeight = FontWeight.Bold)
+                        Text(customerName ?: "Customer", fontWeight = FontWeight.Bold)
                         Text("Customer", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    customer?.phone?.takeIf { it.isNotBlank() }?.let { phone ->
-                        IconButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }) {
-                            Icon(Icons.Filled.Call, "Call customer", tint = MaterialTheme.colorScheme.primary)
+                    // Contact only while the job is active; afterwards there's no way to reach the customer.
+                    if (j.isActive) {
+                        j.customerPhone?.takeIf { it.isNotBlank() }?.let { phone ->
+                            IconButton(onClick = { dial(ctx, phone) }) {
+                                Icon(Icons.Filled.Call, "Call customer", tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
+                        IconButton(onClick = onChat) { Icon(Icons.AutoMirrored.Filled.Chat, "Chat", tint = MaterialTheme.colorScheme.primary) }
                     }
-                    IconButton(onClick = onChat) { Icon(Icons.AutoMirrored.Filled.Chat, "Chat", tint = MaterialTheme.colorScheme.primary) }
                 }
                 Text("Full address", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(j.addressFull, fontWeight = FontWeight.SemiBold)
@@ -183,7 +196,29 @@ fun ActiveJobScreen(jobId: String, onBack: () -> Unit, onChat: () -> Unit, onRep
             error?.let { Banner(it, BannerKind.Error) }
 
             when (j.status) {
-                JobStatus.ACCEPTED -> PrimaryButton("I'm on the way", loading = busy, onClick = { move(JobStatus.EN_ROUTE) })
+                JobStatus.ACCEPTED -> {
+                    val phone = j.customerPhone?.takeIf { it.isNotBlank() }
+                    Text("Call the customer to confirm, then you're on your way.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(
+                        onClick = {
+                            phone?.let { dial(ctx, it) }
+                            move(JobStatus.EN_ROUTE)
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            if (phone != null) {
+                                Icon(Icons.Filled.Call, null)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(if (phone != null) "Call customer" else "Start heading over", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
+                    }
+                }
                 JobStatus.EN_ROUTE -> {
                     Text("When you reach the customer:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     SwipeToConfirm("Swipe to confirm arrival", enabled = !busy, onConfirmed = { move(JobStatus.ARRIVED) })
@@ -193,7 +228,7 @@ fun ActiveJobScreen(jobId: String, onBack: () -> Unit, onChat: () -> Unit, onRep
                 JobStatus.COMPLETED -> {
                     Banner(
                         if (j.payoutHeld) "The customer reported a problem. Your payout is on hold while TukangGo reviews it."
-                        else "Job complete. ${rm(j.offerPrice * 0.9)} is in your wallet and can be withdrawn after 24 hours.",
+                        else "Job complete. ${rm(j.offerPrice * 0.9)} has been added to your wallet.",
                         if (j.payoutHeld) BannerKind.Warning else BannerKind.Success,
                     )
                     PrimaryButton("Back to jobs", onClick = onBack)
@@ -207,18 +242,62 @@ fun ActiveJobScreen(jobId: String, onBack: () -> Unit, onChat: () -> Unit, onRep
     }
 }
 
+private fun dial(ctx: Context, phone: String) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+    } catch (_: ActivityNotFoundException) {
+    }
+}
+
+/**
+ * The camera app can make Android destroy the worker app. The pending photo is kept in these
+ * prefs ("job_<id>" -> uri) so the app can come back to the job and pick up the photo.
+ */
+internal const val PROOF_PREFS = "proof_photo"
+
+/** Job id with a proof photo waiting, if any (used by MainActivity to reopen that job). */
+internal fun pendingProofJob(ctx: Context): String? =
+    ctx.getSharedPreferences(PROOF_PREFS, Context.MODE_PRIVATE).all.keys
+        .firstOrNull { it.startsWith("job_") }?.removePrefix("job_")
+
+private fun savePendingProof(ctx: Context, jobId: String, uri: Uri) {
+    ctx.getSharedPreferences(PROOF_PREFS, Context.MODE_PRIVATE).edit()
+        .clear().putString("job_$jobId", uri.toString()).apply()
+}
+
+private fun clearPendingProof(ctx: Context) {
+    ctx.getSharedPreferences(PROOF_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+}
+
+private fun hasBytes(ctx: Context, uri: Uri): Boolean =
+    runCatching { (ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L) > 0L }.getOrDefault(false)
+
 /** The worker must add a photo of the finished work before the job can be completed. */
 @Composable
 private fun ProofSection(job: Job, onCompleted: (Job) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var photo by remember { mutableStateOf<Uri?>(null) }
-    var pendingCamera by remember { mutableStateOf<Uri?>(null) }
+    var photo by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var pendingCamera by rememberSaveable { mutableStateOf<Uri?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    // Coming back after the app was killed while the camera was open: pick up the saved photo.
+    LaunchedEffect(job.id) {
+        if (photo == null) {
+            val saved = ctx.getSharedPreferences(PROOF_PREFS, Context.MODE_PRIVATE).getString("job_${job.id}", null)
+            val uri = saved?.let(Uri::parse)
+            if (uri != null) {
+                pendingCamera = uri
+                if (hasBytes(ctx, uri)) photo = uri
+            }
+        }
+    }
+
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok) photo = pendingCamera
+        val uri = pendingCamera
+        // "ok" can be lost when the app was recreated; accept the file if the camera wrote it.
+        if (uri != null && (ok || hasBytes(ctx, uri))) photo = uri
     }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) photo = uri
@@ -240,6 +319,7 @@ private fun ProofSection(job: Job, onCompleted: (Job) -> Unit) {
         SecondaryButton(if (photo == null) "Take photo" else "Retake photo", onClick = {
             val uri = newPhotoUri(ctx)
             pendingCamera = uri
+            savePendingProof(ctx, job.id, uri)
             camera.launch(uri)
         })
         SecondaryButton("Choose from gallery", onClick = {
@@ -257,7 +337,10 @@ private fun ProofSection(job: Job, onCompleted: (Job) -> Unit) {
                     runCatching {
                         val path = Api.uploadProof(job.id, compressPhoto(ctx, uri))
                         Api.completeJob(job.id, path)
-                    }.onSuccess(onCompleted).onFailure { error = it.friendly() }
+                    }.onSuccess {
+                        clearPendingProof(ctx)
+                        onCompleted(it)
+                    }.onFailure { error = it.friendly() }
                     busy = false
                 }
             },

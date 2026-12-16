@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -18,7 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,34 +27,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.android.gms.maps.model.LatLng
 import kotlinx.coroutines.launch
 import my.tukanggo.core.data.Api
 import my.tukanggo.core.data.Favourite
 import my.tukanggo.core.data.JobType
 import my.tukanggo.core.data.friendly
-import my.tukanggo.core.ui.AskStartupPermissions
 import my.tukanggo.core.ui.Banner
 import my.tukanggo.core.ui.BannerKind
 import my.tukanggo.core.ui.LoadingBox
-import my.tukanggo.core.ui.MapPin
-import my.tukanggo.core.ui.PinKind
 import my.tukanggo.core.ui.PrimaryButton
 import my.tukanggo.core.ui.ScreenScaffold
 import my.tukanggo.core.ui.SectionCard
 import my.tukanggo.core.ui.Tag
-import my.tukanggo.core.ui.TukangMap
-import my.tukanggo.core.util.DEFAULT_CENTER
-import my.tukanggo.core.util.Locations
 import my.tukanggo.core.util.firstName
 import my.tukanggo.core.util.rm
 import kotlin.math.roundToInt
 
-/** Pick a job, set a price inside the fair range, drop the pin, book. */
+/** Pick a job and set a price inside the fair range. The location comes from the Home tab (step 1). */
 @Composable
 fun NewJobScreen(
     categoryId: String,
@@ -64,21 +54,14 @@ fun NewJobScreen(
     onBack: () -> Unit,
     onBooked: (String) -> Unit,
 ) {
-    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var types by remember { mutableStateOf<List<JobType>?>(null) }
     var selected by remember { mutableStateOf<JobType?>(null) }
     var price by remember { mutableFloatStateOf(0f) }
-    var pin by remember { mutableStateOf<LatLng?>(null) }
-    var area by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var favourite by remember { mutableStateOf<Favourite?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var locationAsked by remember { mutableStateOf(false) }
-
-    AskStartupPermissions { locationAsked = true }
 
     LaunchedEffect(categoryId) {
         runCatching { Api.jobTypes(categoryId) }
@@ -91,17 +74,6 @@ fun NewJobScreen(
             favourite = runCatching { Api.myFavourites() }.getOrNull()?.firstOrNull { it.workerId == preferredWorkerId }
         }
     }
-    LaunchedEffect(locationAsked) {
-        if (!locationAsked || pin != null) return@LaunchedEffect
-        pin = Locations.current(ctx) ?: DEFAULT_CENTER
-    }
-    LaunchedEffect(pin) {
-        val p = pin ?: return@LaunchedEffect
-        val (a, full) = Locations.describe(ctx, p)
-        area = a
-        if (full.isNotBlank()) address = full
-    }
-
     ScreenScaffold(title = categoryName(categoryId), onBack = onBack) { pad ->
         val list = types
         if (list == null) {
@@ -113,8 +85,13 @@ fun NewJobScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             favourite?.let {
-                Banner("${firstName(it.fullName)} gets this job first. If they don't accept within 15 seconds, other workers nearby can take it.", BannerKind.Success)
+                Banner("${firstName(it.fullName)} gets this job first. If they don't accept within 10 seconds, other workers nearby can take it.", BannerKind.Success)
             }
+
+            // Location chosen on the Home tab. Shown as a summary (tap Change to edit);
+            // if none is set yet (e.g. "Book again" from Favourites), the map appears here.
+            if (!BookingPlace.confirmed) Text("Where do you need help?", fontWeight = FontWeight.SemiBold)
+            LocationStep()
 
             Text("Choose a job", fontWeight = FontWeight.SemiBold)
             list.forEach { t ->
@@ -160,43 +137,29 @@ fun NewJobScreen(
                 }
             }
 
-            Text("Where?", fontWeight = FontWeight.SemiBold)
-            val p = pin
-            if (p == null) {
-                LoadingBox(Modifier.fillMaxWidth().height(200.dp))
-            } else {
-                TukangMap(
-                    pins = listOf(MapPin("job", p, "Job location", PinKind.Job)),
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
-                    onMapClick = { pin = it },
-                )
-                Text("Tap the map to move the pin.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { scope.launch { Locations.current(ctx)?.let { pin = it } } }) { Text("Use my current location") }
-            }
-            OutlinedTextField(
-                address, { address = it }, Modifier.fillMaxWidth(),
-                label = { Text("Full address (unit, street)") }, minLines = 2,
-            )
-            if (area.isNotBlank()) {
-                Banner("Workers only see \"$area\" until one accepts your job. Then they see the full address.")
-            }
             OutlinedTextField(
                 note, { note = it }, Modifier.fillMaxWidth(),
                 label = { Text("Describe the problem (optional)") }, minLines = 2,
             )
 
             error?.let { Banner(it, BannerKind.Error) }
+            if (!BookingPlace.confirmed) {
+                Text("Confirm your location above to book.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             PrimaryButton(
                 text = "Book now · ${rm(price.toDouble())}",
                 loading = busy,
-                enabled = selected != null && pin != null && address.isNotBlank(),
+                enabled = selected != null && BookingPlace.confirmed && BookingPlace.pin != null,
                 onClick = {
                     val t = selected ?: return@PrimaryButton
-                    val at = pin ?: return@PrimaryButton
+                    val at = BookingPlace.pin ?: return@PrimaryButton
                     busy = true; error = null
                     scope.launch {
                         runCatching {
-                            Api.requestJob(t.id, price.toDouble(), note, address, area, at.latitude, at.longitude, preferredWorkerId)
+                            Api.requestJob(
+                                t.id, price.toDouble(), note, BookingPlace.address, BookingPlace.area,
+                                at.latitude, at.longitude, preferredWorkerId,
+                            )
                         }.onSuccess { onBooked(it.id) }.onFailure { error = it.friendly() }
                         busy = false
                     }

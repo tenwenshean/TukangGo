@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,11 +22,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +38,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.android.gms.maps.model.LatLng
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import my.tukanggo.core.data.Api
@@ -62,7 +62,6 @@ import my.tukanggo.core.ui.ScreenScaffold
 import my.tukanggo.core.ui.SecondaryButton
 import my.tukanggo.core.ui.SectionCard
 import my.tukanggo.core.ui.Tag
-import my.tukanggo.core.ui.TukangMap
 import my.tukanggo.core.util.LOCATION_PERMISSIONS
 import my.tukanggo.core.util.Locations
 import my.tukanggo.core.util.Notifier
@@ -88,7 +87,7 @@ fun JobsHomeScreen(profile: Profile, bottomBar: @Composable () -> Unit, onOpenJo
             .onSuccess {
                 online = on
                 if (on) {
-                    Locations.current(ctx)?.let { Api.updateMyLocation(it.latitude, it.longitude) }
+                    runCatching { Locations.current(ctx)?.let { Api.updateMyLocation(it.latitude, it.longitude) } }
                     LocationService.start(ctx)
                 } else if (activeJob == null) {
                     LocationService.stop(ctx)
@@ -105,19 +104,23 @@ fun JobsHomeScreen(profile: Profile, bottomBar: @Composable () -> Unit, onOpenJo
     LaunchedEffect(Unit) {
         runCatching { Api.workerInfo(profile.id) }.onSuccess {
             info = it
-            online = it?.online == true
+            online = it.online
             if (online) LocationService.start(ctx)
         }
     }
-    // Active job + offers. Offers refresh fast: they expire in 45 seconds.
-    LaunchedEffect(Unit) {
-        liveUpdates(3_000, Watch("job_offers", "worker_id", profile.id), Watch("jobs", "worker_id", profile.id)).collect {
-            runCatching {
-                activeJob = Api.activeWorkerJob()
-                if (activeJob != null) LocationService.start(ctx)
-                val fresh = if (online && activeJob == null) Api.myOffers() else emptyList()
-                fresh.filter { it.offerId !in deadlines }.forEach { o ->
-                    deadlines[o.offerId] = System.currentTimeMillis() + o.secondsLeft * 1000L
+    // Active job + offers. Offers refresh fast: they expire in 10 seconds (5 once others look too).
+    suspend fun refresh() {
+        runCatching {
+            activeJob = Api.activeWorkerJob()
+            if (activeJob != null) LocationService.start(ctx)
+            val fresh = if (online && activeJob == null) Api.myOffers() else emptyList()
+            val t = System.currentTimeMillis()
+            fresh.forEach { o ->
+                // A new offer, or a missed one coming back on the next round: notify once.
+                val wasLive = (deadlines[o.offerId] ?: 0L) > t
+                // The server owns the countdown (it may cut it to 5 s), so follow it on every refresh.
+                deadlines[o.offerId] = t + o.secondsLeft * 1000L
+                if (!wasLive && o.secondsLeft > 0) {
                     Notifier.show(
                         ctx, (o.offerId % Int.MAX_VALUE).toInt(),
                         (if (o.priority) "⭐ " else "") + "New job: ${o.jobName}",
@@ -125,9 +128,22 @@ fun JobsHomeScreen(profile: Profile, bottomBar: @Composable () -> Unit, onOpenJo
                         Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                     )
                 }
-                offers = fresh
-                error = null
-            }.onFailure { error = it.friendly() }
+            }
+            offers = fresh
+            error = null
+        }.onFailure { error = it.friendly() }
+    }
+    LaunchedEffect(Unit) {
+        liveUpdates(3_000, Watch("job_offers", "worker_id", profile.id), Watch("jobs", "worker_id", profile.id)).collect {
+            refresh()
+        }
+    }
+    // While an offer is on screen, poll every second so a cut to 5 s shows up quickly.
+    val showingOffers = offers.isNotEmpty()
+    LaunchedEffect(showingOffers) {
+        while (showingOffers) {
+            delay(1_000)
+            refresh()
         }
     }
     LaunchedEffect(Unit) {
@@ -191,7 +207,7 @@ fun JobsHomeScreen(profile: Profile, bottomBar: @Composable () -> Unit, onOpenJo
                         EmptyState("Waiting for jobs…", "Requests for your services within 20 km appear here. Keep the app online.")
                     }
                 }
-                visibleOffers.forEach { offer ->
+                visibleOffers.forEach { offer -> key(offer.offerId) {
                     val left = (((deadlines[offer.offerId] ?: now) - now) / 1000).coerceAtLeast(0)
                     OfferCard(
                         offer = offer,
@@ -212,23 +228,40 @@ fun JobsHomeScreen(profile: Profile, bottomBar: @Composable () -> Unit, onOpenJo
                                 offers = offers - offer
                             }
                         },
+                        onOpen = {
+                            scope.launch { runCatching { Api.viewOffer(offer.offerId) } }
+                        },
                     )
-                }
+                } }
             }
         }
     }
 }
 
 @Composable
-private fun OfferCard(offer: Offer, secondsLeft: Int, busy: Boolean, onAccept: () -> Unit, onDecline: () -> Unit) {
-    SectionCard {
+private fun OfferCard(
+    offer: Offer,
+    secondsLeft: Int,
+    busy: Boolean,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    var tapped by rememberSaveable(offer.offerId) { mutableStateOf(false) }
+    val expanded = tapped || offer.opened
+    SectionCard(
+        if (expanded) Modifier else Modifier.clickable {
+            tapped = true
+            onOpen()
+        },
+    ) {
         if (offer.priority) {
             Text(
                 if (offer.returningCustomer) "⭐ A returning customer favourited you" else "⭐ Requested you by name",
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(GoldSoft).padding(10.dp),
                 color = Gold, fontWeight = FontWeight.Bold, fontSize = 14.sp,
             )
-            Text("You get this job first. Others see it after 15 seconds.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("You get this job first. Others see it after 10 seconds.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (offer.returningCustomer) {
             Tag("Returning customer", OkSoft, Ok)
         }
@@ -240,17 +273,19 @@ private fun OfferCard(offer: Offer, secondsLeft: Int, busy: Boolean, onAccept: (
             "${offer.areaLabel} · %.1f km away".format(offer.distanceKm),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text("Fair range ${rm(offer.minPrice)}–${rm(offer.maxPrice).removePrefix("RM ")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        offer.note?.let { Text("\"$it\"", fontSize = 14.sp) }
-        TukangMap(
-            pins = emptyList(),
-            approxArea = LatLng(offer.approxLat, offer.approxLng),
-            modifier = Modifier.fillMaxWidth().height(140.dp),
-        )
-        Text("Exact address shows after you accept.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LinearProgressIndicator(progress = { (secondsLeft / 45f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(progress = { (secondsLeft / 10f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         Text("${secondsLeft}s to accept", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        PrimaryButton("Accept job", onClick = onAccept, loading = busy)
-        SecondaryButton("Decline", onClick = onDecline, enabled = !busy)
+        if (offer.viewers >= 2) {
+            Text("Another worker is looking at this job: decide fast!", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Gold)
+        }
+        if (!expanded) {
+            Text("Tap to view", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        } else {
+            offer.note?.let { Text("\"$it\"", fontSize = 14.sp) }
+            Text("Fair range ${rm(offer.minPrice)}–${rm(offer.maxPrice).removePrefix("RM ")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Exact address shows after you accept.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            PrimaryButton("Accept job", onClick = onAccept, loading = busy)
+            SecondaryButton("Decline", onClick = onDecline, enabled = !busy)
+        }
     }
 }

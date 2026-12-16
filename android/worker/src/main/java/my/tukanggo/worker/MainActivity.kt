@@ -30,6 +30,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import my.tukanggo.core.data.AppKind
+import my.tukanggo.core.data.Backend
 import my.tukanggo.core.data.Profile
 import my.tukanggo.core.data.WORKER_REPORT_CATEGORIES
 import my.tukanggo.core.ui.AskStartupPermissions
@@ -46,10 +48,12 @@ import my.tukanggo.worker.screens.ActiveJobScreen
 import my.tukanggo.worker.screens.JobsHomeScreen
 import my.tukanggo.worker.screens.ProfileScreen
 import my.tukanggo.worker.screens.WalletScreen
+import my.tukanggo.worker.screens.pendingProofJob
 
 class WorkerApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Backend.init(AppKind.WORKER) // talk to the right Supabase project(s)
         Notifier.createChannels(this)
     }
 }
@@ -92,6 +96,10 @@ private fun WorkerRoot(profile: Profile, openJob: MutableState<String?>) {
     AskStartupPermissions()
     LaunchedEffect(profile.id) {
         NotificationCenter.start(ctx) { c: Context -> Intent(c, MainActivity::class.java) }
+    }
+    // Back from the camera after Android killed the app: return to the job being completed.
+    LaunchedEffect(Unit) {
+        pendingProofJob(ctx)?.let { nav.navigate("job/$it") }
     }
     LaunchedEffect(openJob.value) {
         openJob.value?.let { nav.navigate("job/$it"); openJob.value = null }

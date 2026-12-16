@@ -4,10 +4,19 @@
 # Android Studio adds this line itself:
 # sdk.dir=C\:\\Users\\YOU\\AppData\\Local\\Android\\Sdk
 
-# Supabase dashboard > Project Settings > API
-SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
-SUPABASE_ANON_KEY=your-anon-or-publishable-key
+# CUSTOMER Supabase project (customer logins + marketplace): Project Settings > API
+SUPABASE_URL=https://YOUR-CUSTOMER-REF.supabase.co
+SUPABASE_ANON_KEY=customer-project-anon-or-publishable-key
+
+# WORKER Supabase project (worker logins + worker data). The worker app needs both projects.
+WORKER_SUPABASE_URL=https://YOUR-WORKER-REF.supabase.co
+WORKER_SUPABASE_ANON_KEY=worker-project-anon-or-publishable-key
 
 # Google Cloud console > APIs & Services > Credentials (enable "Maps SDK for Android")
 # Leave empty to run without the map (a placeholder box is shown instead).
 MAPS_API_KEY=
+
+# Google sign-in (optional). The *Web application* OAuth client ID from Google Cloud,
+# the same one entered in Supabase > Authentication > Providers > Google.
+# Leave empty to hide the "Continue with Google" button.
+GOOGLE_WEB_CLIENT_ID=

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.alpha
 import my.tukanggo.core.data.Api
 import my.tukanggo.core.data.Category
 import my.tukanggo.core.data.Favourite
@@ -95,10 +96,20 @@ fun HomeScreen(
         }
     }
     val current = jobs.filter { it.status in setOf(JobStatus.SEARCHING, JobStatus.NO_MATCH) || it.isActive }
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var nudge by remember { mutableStateOf(false) }
+    val placeReady = BookingPlace.confirmed
+
+    // Services and "Book again" need a confirmed location first: scroll back up to step 1 and say so.
+    fun needsPlace(action: () -> Unit) {
+        if (BookingPlace.confirmed) action()
+        else { nudge = true; scope.launch { scroll.animateScrollTo(0) } }
+    }
 
     ScreenScaffold(title = "TukangGo", bottomBar = bottomBar) { pad ->
         Column(
-            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().padding(pad).verticalScroll(scroll).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text("Hi ${firstName(profile.fullName)}, what needs fixing today?", fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -106,12 +117,25 @@ fun HomeScreen(
 
             current.forEach { job -> CurrentJobCard(job) { onOpenJob(job.id) } }
 
+            // Step 1: where
+            StepHeader(1, "Where do you need help?", done = placeReady)
+            if (nudge && !placeReady) Banner("Set your location first, then choose a service.", BannerKind.Warning)
+            LocationStep(onConfirmed = { nudge = false })
+
+            // Step 2: what
+            StepHeader(2, "What needs fixing?", active = placeReady)
+            if (!placeReady) {
+                Text(
+                    "Confirm your location above to choose a service.",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (categories.isEmpty() && error == null) LoadingBox(Modifier.fillMaxWidth().height(120.dp))
             categories.chunked(4).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.alpha(if (placeReady) 1f else 0.45f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { c ->
                         Card(
-                            onClick = { onCategory(c.id) },
+                            onClick = { needsPlace { onCategory(c.id) } },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -134,7 +158,7 @@ fun HomeScreen(
             if (favourites.isNotEmpty()) {
                 Text("Your favourite workers", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text("They get first pick when you book them again.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                favourites.take(3).forEach { f -> FavouriteRow(f, onBookAgain) }
+                favourites.take(3).forEach { f -> FavouriteRow(f) { w, cat -> needsPlace { onBookAgain(w, cat) } } }
             }
         }
     }
@@ -259,7 +283,6 @@ fun FavouritesScreen(bottomBar: @Composable () -> Unit, onBookAgain: (String, St
 @Composable
 fun AccountScreen(profile: Profile, bottomBar: @Composable () -> Unit, onReports: () -> Unit) {
     var name by remember { mutableStateOf(profile.fullName) }
-    var phone by remember { mutableStateOf(profile.phone.orEmpty()) }
     var saved by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -272,12 +295,18 @@ fun AccountScreen(profile: Profile, bottomBar: @Composable () -> Unit, onReports
             SectionCard {
                 Text("Profile", fontWeight = FontWeight.Bold)
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Full name") }, singleLine = true)
-                OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("Mobile number") }, singleLine = true)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Mobile number", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(profile.phone.orEmpty().ifBlank { "—" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        if (profile.phoneVerified) Tag("Verified", OkSoft, Ok)
+                    }
+                }
                 saved?.let { Banner(it, BannerKind.Success) }
                 PrimaryButton("Save", loading = busy, onClick = {
                     busy = true
                     scope.launch {
-                        saved = runCatching { Api.updateProfile(name, phone) }.fold({ "Saved" }, { it.friendly() })
+                        saved = runCatching { Api.updateProfile(name, profile.phone.orEmpty()) }.fold({ "Saved" }, { it.friendly() })
                         busy = false
                     }
                 })

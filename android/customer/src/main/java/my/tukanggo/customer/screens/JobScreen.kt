@@ -60,7 +60,6 @@ import my.tukanggo.core.data.Api
 import my.tukanggo.core.data.ENDORSEMENTS
 import my.tukanggo.core.data.Job
 import my.tukanggo.core.data.JobStatus
-import my.tukanggo.core.data.Profile
 import my.tukanggo.core.data.Review
 import my.tukanggo.core.data.Tracking
 import my.tukanggo.core.data.Watch
@@ -98,7 +97,6 @@ fun JobScreen(
     val ctx = LocalContext.current
     var job by remember { mutableStateOf<Job?>(null) }
     var tracking by remember { mutableStateOf<Tracking?>(null) }
-    var worker by remember { mutableStateOf<Profile?>(null) }
     var workerInfo by remember { mutableStateOf<WorkerInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -108,9 +106,10 @@ fun JobScreen(
                 val j = Api.job(jobId)
                 job = j
                 if (j != null && j.isActive) tracking = Api.tracking(jobId)
-                if (j?.workerId != null && worker?.id != j.workerId) {
-                    worker = Api.profile(j.workerId!!)
-                    workerInfo = Api.workerInfo(j.workerId!!)
+                // The worker's name/phone come on the job row; only their reputation is fetched.
+                val wid = j?.workerId
+                if (wid != null && workerInfo?.id != wid) {
+                    workerInfo = runCatching { Api.workerInfo(wid) }.getOrNull()
                 }
             }.onFailure { error = it.friendly() }
         }
@@ -147,12 +146,12 @@ fun JobScreen(
             when (j.status) {
                 JobStatus.SEARCHING -> Searching(j, onUpdated = { job = it })
                 JobStatus.NO_MATCH -> NoMatch(j, onUpdated = { job = it })
-                JobStatus.COMPLETED -> Completed(j, worker, onRebook)
+                JobStatus.COMPLETED -> Completed(j, onRebook)
                 JobStatus.CANCELLED -> {
                     Banner("This job was cancelled.")
                     SecondaryButton("Book this again", onClick = { onRebook(j.categoryId, null) })
                 }
-                else -> LiveTracking(j, tracking, worker, workerInfo, onChat, onUpdated = { job = it })
+                else -> LiveTracking(j, tracking, workerInfo, onChat, onUpdated = { job = it })
             }
             error?.let { Banner(it, BannerKind.Error) }
             TextButton(onClick = onReport, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Report a problem") }
@@ -172,12 +171,8 @@ private fun Searching(job: Job, onUpdated: (Job) -> Unit) {
                 Text("Licensed and nearby workers are seeing your request now.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (job.preferredWorkerId != null) Banner("Your chosen worker gets the first 15 seconds to accept.", BannerKind.Success)
+        if (job.preferredWorkerId != null) Banner("Your chosen worker gets the first 10 seconds to accept.", BannerKind.Success)
     }
-    TukangMap(
-        pins = listOf(MapPin("job", LatLng(job.lat, job.lng), "Your location", PinKind.Job)),
-        modifier = Modifier.fillMaxWidth().height(200.dp),
-    )
     SecondaryButton("Cancel request", enabled = !busy, onClick = {
         busy = true
         scope.launch { runCatching { Api.cancelJob(job.id) }.onSuccess(onUpdated); busy = false }
@@ -234,7 +229,6 @@ private fun NoMatch(job: Job, onUpdated: (Job) -> Unit) {
 private fun LiveTracking(
     job: Job,
     tracking: Tracking?,
-    worker: Profile?,
     info: WorkerInfo?,
     onChat: () -> Unit,
     onUpdated: (Job) -> Unit,
@@ -244,7 +238,8 @@ private fun LiveTracking(
     val jobPos = LatLng(job.lat, job.lng)
     val workerPos = tracking?.workerLat?.let { lat -> tracking.workerLng?.let { LatLng(lat, it) } }
     val mePos = tracking?.customerLat?.let { lat -> tracking.customerLng?.let { LatLng(lat, it) } }
-    val name = firstName(worker?.fullName)
+    val workerName = job.workerName?.takeIf { it.isNotBlank() }
+    val name = firstName(workerName)
 
     when (job.status) {
         JobStatus.ARRIVED -> Banner("$name has arrived at your place. Please meet them.", BannerKind.Success)
@@ -256,29 +251,35 @@ private fun LiveTracking(
         else -> Banner("$name accepted your job and will start heading over soon.")
     }
 
-    TukangMap(
-        pins = buildList {
-            add(MapPin("job", jobPos, "Job location", PinKind.Job))
-            workerPos?.let { add(MapPin("worker", it, name, PinKind.Worker)) }
-            mePos?.let { add(MapPin("me", it, "You", PinKind.Customer)) }
-        },
-        line = if (job.status == JobStatus.EN_ROUTE && workerPos != null) workerPos to jobPos else null,
-        modifier = Modifier.fillMaxWidth().height(260.dp),
-    )
+    // The map is only shown while the worker is matched and heading to the customer's place.
+    if (job.status == JobStatus.ACCEPTED || job.status == JobStatus.EN_ROUTE) {
+        TukangMap(
+            pins = buildList {
+                add(MapPin("job", jobPos, "Job location", PinKind.Job))
+                workerPos?.let { add(MapPin("worker", it, name, PinKind.Worker)) }
+                mePos?.let { add(MapPin("me", it, "You", PinKind.Customer)) }
+            },
+            line = if (job.status == JobStatus.EN_ROUTE && workerPos != null) workerPos to jobPos else null,
+            modifier = Modifier.fillMaxWidth().height(260.dp),
+        )
+    }
 
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Avatar(worker?.fullName ?: "?", size = 52)
+            Avatar(workerName ?: "?", size = 52)
             Column(Modifier.weight(1f)) {
-                Text(worker?.fullName ?: "Your worker", fontWeight = FontWeight.Bold)
+                Text(workerName ?: "Your worker", fontWeight = FontWeight.Bold)
                 info?.let { RatingText(it.rating, it.ratingCount); Text("${it.jobsDone} jobs done", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            worker?.phone?.takeIf { it.isNotBlank() }?.let { phone ->
-                IconButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }) {
-                    Icon(Icons.Filled.Call, "Call", tint = MaterialTheme.colorScheme.primary)
+            // Call and chat only exist while the job is in progress.
+            if (job.isActive) {
+                job.workerPhone?.takeIf { it.isNotBlank() }?.let { phone ->
+                    IconButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }) {
+                        Icon(Icons.Filled.Call, "Call", tint = MaterialTheme.colorScheme.primary)
+                    }
                 }
+                IconButton(onClick = onChat) { Icon(Icons.AutoMirrored.Filled.Chat, "Chat", tint = MaterialTheme.colorScheme.primary) }
             }
-            IconButton(onClick = onChat) { Icon(Icons.AutoMirrored.Filled.Chat, "Chat", tint = MaterialTheme.colorScheme.primary) }
         }
     }
 
@@ -297,13 +298,13 @@ private fun LiveTracking(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Completed(job: Job, worker: Profile?, onRebook: (String, String?) -> Unit) {
+private fun Completed(job: Job, onRebook: (String, String?) -> Unit) {
     val scope = rememberCoroutineScope()
     var photoUrl by remember { mutableStateOf<String?>(null) }
     var review by remember { mutableStateOf<Review?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var isFavourite by remember { mutableStateOf(false) }
-    val name = firstName(worker?.fullName)
+    val name = firstName(job.workerName)
 
     LaunchedEffect(job.id) {
         job.proofPath?.let { p -> photoUrl = runCatching { Api.signedUrl("proofs", p) }.getOrNull() }

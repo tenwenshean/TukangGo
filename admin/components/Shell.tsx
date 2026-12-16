@@ -4,9 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { configured, supabase, type Profile } from "@/lib/supabase";
+import { checkWorkerAccess, configured, resetWorkerAccess, supabase, workerDb, type Profile } from "@/lib/supabase";
 
-/** Sign-in gate + sidebar. Only profiles with role = 'admin' get in. */
+/** Sign-in gate + sidebar. Only customer-project profiles with role = 'admin' get in. */
 export default function Shell({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<Profile | null>(null);
@@ -23,6 +23,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    resetWorkerAccess();
     if (!session) { setMe(null); return; }
     supabase.from("profiles").select("*").eq("id", session.user.id).single().then(({ data }) => {
       if (!data || data.role !== "admin") {
@@ -35,35 +36,57 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     });
   }, [session]);
 
-  // Live badge + alert for new reports.
+  // Live badge + alert for new reports, from both projects (customer reports and worker reports).
   useEffect(() => {
     if (!me) return;
-    const load = () =>
-      supabase.from("reports").select("id", { count: "exact", head: true }).in("status", ["open", "in_progress"])
-        .then(({ count }) => setOpenReports(count ?? 0));
+    let live = true;
+    let workerOk = false;
+    const openCount = (db: typeof supabase) =>
+      db.from("reports").select("id", { count: "exact", head: true }).in("status", ["open", "in_progress"])
+        .then(({ count }) => count ?? 0);
+    const load = async () => {
+      const [c, w] = await Promise.all([openCount(supabase), workerOk ? openCount(workerDb) : Promise.resolve(0)]);
+      if (live) setOpenReports(c + w);
+    };
+    const alertNew = (who: string) => (p: { new: Record<string, unknown> }) => {
+      const r = p.new as { category: string; description: string };
+      setToast(`New ${who} report: ${r.category}`);
+      setTimeout(() => setToast(null), 6000);
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification(`TukangGo ${who} report: ${r.category}`, { body: r.description.slice(0, 140) });
+      }
+      load();
+    };
     load();
     if (typeof Notification !== "undefined" && Notification.permission === "default") Notification.requestPermission();
     const ch = supabase
       .channel("admin-reports")
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "reports" }, (p) => {
-        const r = p.new as { category: string; description: string };
-        setToast(`New report: ${r.category}`);
-        setTimeout(() => setToast(null), 6000);
-        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-          new Notification(`TukangGo report: ${r.category}`, { body: r.description.slice(0, 140) });
-        }
-        load();
-      })
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "reports" }, alertNew("customer"))
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "reports" }, load)
       .subscribe();
-    return () => { supabase.removeChannel(ch); };
+    let wch: ReturnType<typeof workerDb.channel> | null = null;
+    checkWorkerAccess().then((a) => {
+      if (!live || !a.ok) return;
+      workerOk = true;
+      load();
+      wch = workerDb
+        .channel("admin-worker-reports")
+        .on("postgres_changes", { event: "INSERT", schema: "public", table: "reports" }, alertNew("worker"))
+        .on("postgres_changes", { event: "UPDATE", schema: "public", table: "reports" }, load)
+        .subscribe();
+    });
+    return () => {
+      live = false;
+      supabase.removeChannel(ch);
+      if (wch) workerDb.removeChannel(wch);
+    };
   }, [me]);
 
   if (!configured) {
     return (
       <div className="login"><div className="card stack">
         <h1>Setup needed</h1>
-        <p>Copy <code>admin/env.example</code> to <code>admin/.env.local</code>, fill in your Supabase URL and key, then restart <code>npm run dev</code>.</p>
+        <p>Copy <code>admin/env.example</code> to <code>admin/.env.local</code>, fill in the customer and worker Supabase URLs and keys, then restart <code>npm run dev</code>.</p>
       </div></div>
     );
   }

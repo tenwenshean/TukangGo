@@ -21,9 +21,15 @@ android {
 
     defaultConfig {
         minSdk = 26
+        // Customer project (customer logins + marketplace).
         buildConfigField("String", "SUPABASE_URL", "\"${prop("SUPABASE_URL")}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${prop("SUPABASE_ANON_KEY")}\"")
+        // Worker project (worker logins + worker data). Used by the worker app.
+        buildConfigField("String", "WORKER_SUPABASE_URL", "\"${prop("WORKER_SUPABASE_URL")}\"")
+        buildConfigField("String", "WORKER_SUPABASE_ANON_KEY", "\"${prop("WORKER_SUPABASE_ANON_KEY")}\"")
         buildConfigField("boolean", "MAPS_ENABLED", prop("MAPS_API_KEY").isNotEmpty().toString())
+        // Google sign-in: the *Web* OAuth client ID from Google Cloud (same one entered in Supabase).
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${prop("GOOGLE_WEB_CLIENT_ID")}\"")
     }
     buildFeatures {
         compose = true
@@ -60,10 +66,12 @@ dependencies {
     api(libs.supabase.postgrest)
     api(libs.supabase.realtime)
     api(libs.supabase.storage)
+    api(libs.supabase.compose.auth)
     api(libs.ktor.client.okhttp)
 
     api(libs.play.location)
     api(libs.play.maps)
     api(libs.maps.compose)
     api(libs.coil.compose)
+    api(libs.osmdroid.android)
 }

@@ -33,6 +33,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import my.tukanggo.core.data.CUSTOMER_REPORT_CATEGORIES
+import my.tukanggo.core.data.AppKind
+import my.tukanggo.core.data.Backend
 import my.tukanggo.core.data.Profile
 import my.tukanggo.core.ui.AskStartupPermissions
 import my.tukanggo.core.ui.ChatScreen
@@ -54,6 +56,7 @@ import my.tukanggo.customer.screens.OrdersScreen
 class CustomerApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Backend.init(AppKind.CUSTOMER) // talk to the right Supabase project(s)
         Notifier.createChannels(this)
     }
 }

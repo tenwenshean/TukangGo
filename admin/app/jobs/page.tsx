@@ -36,11 +36,12 @@ export default function JobsPage() {
       <div className="card">
         {jobs === null ? <p className="muted">Loading…</p> : jobs.length === 0 ? <p className="muted">No jobs.</p> : (
           <table>
-            <thead><tr><th>Job</th><th>Area</th><th>Price</th><th>Status</th><th>Created</th></tr></thead>
+            <thead><tr><th>Job</th><th>Customer → worker</th><th>Area</th><th>Price</th><th>Status</th><th>Created</th></tr></thead>
             <tbody>
               {jobs.map((j) => (
                 <tr key={j.id} className="click" onClick={() => (location.href = `/jobs/${j.id}`)}>
                   <td><Link href={`/jobs/${j.id}`}>{j.job_name}</Link>{j.payout_held && <span className="tag gold" style={{ marginLeft: 6 }}>payout held</span>}</td>
+                  <td>{j.customer_name || "—"} <span className="muted">→</span> {j.worker_name ?? <span className="muted">—</span>}</td>
                   <td>{j.area_label}</td><td>{rm(j.offer_price)}</td><td><JobStatusTag status={j.status} /></td><td className="muted">{when(j.created_at)}</td>
                 </tr>
               ))}
